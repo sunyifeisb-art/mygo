@@ -38,6 +38,24 @@ func RegisterFont(data []byte, family string) error {
 	return text.Shared().RegisterFont(data, family)
 }
 
+// ScriptFonts are the family lists a family DefineFontFamily defines
+// draws each script with: Latin letters and digits, Han characters and
+// Japanese kana. A paragraph with kana is taken to be Japanese, its Han
+// characters taking Kana as well. A script left "" takes Base, as does
+// what is of no script at the start of a paragraph; spaces and
+// punctuation elsewhere take the script before them.
+type ScriptFonts struct {
+	Base, Latin, Han, Kana string
+}
+
+// DefineFontFamily makes name a family that Font, Theme and rich text
+// spans can take, the whole of it, whose scripts each read in their own
+// font, as an app with a font for Chinese and another for English. A zero
+// ScriptFonts removes it. Text is laid out anew.
+func DefineFontFamily(name string, fonts ScriptFonts) {
+	text.Shared().DefineFamily(name, text.ScriptFamilies(fonts))
+}
+
 // A FontFamily is a font family text can use, as FontFamilies lists it.
 type FontFamily struct {
 	// Name is the family as Font and Theme take it.
@@ -547,6 +565,9 @@ func (h *windowHost) idle() {
 		return
 	}
 	h.soft.Release()
+	if g, ok := h.gpu.(interface{ Idle() }); ok {
+		g.Idle()
+	}
 	if s, ok := h.conn.Surface.(platform.IdleSurface); ok {
 		s.Idle()
 	}

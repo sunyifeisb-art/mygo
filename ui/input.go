@@ -16,6 +16,11 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
 		// A menu asking about its item changes nothing.
 		return rt.commandEnabled(ev.Text)
 	}
+	if ev.Kind == platform.DragRegionAt {
+		// A backend asking where a finger lands changes nothing.
+		rt.fromWindow(&ev)
+		return rt.dragRegionAt(float32(ev.X), float32(ev.Y))
+	}
 	if ev.Kind != platform.SurfaceFrame {
 		// Whatever the event changes, the next frame builds anew.
 		rt.redraw = false
@@ -89,7 +94,9 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
 		rt.zoom(float32(ev.Scale), float32(ev.Rotation), Modifiers(ev.Mods))
 	case platform.KeyPressed:
 		rt.modsChanged(Modifiers(ev.Mods))
+		rt.keypad = ev.Keypad
 		taken = rt.keyDownPhysical(Modifiers(ev.Mods), Key(ev.Key), Key(ev.PhysicalKey), ev.Repeat)
+		rt.keypad = false
 	case platform.ModifiersChanged:
 		rt.modsChanged(Modifiers(ev.Mods))
 	case platform.KeyReleased:
@@ -100,7 +107,7 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
 		}
 		delete(rt.byPosition, physical)
 		if h := rt.focusHandler(); h != nil {
-			rt.deliver(h, InputEvent{Kind: InputKeyUp, Key: key, PhysicalKey: physical, Mods: Modifiers(ev.Mods)})
+			rt.deliver(h, InputEvent{Kind: InputKeyUp, Key: key, PhysicalKey: physical, Keypad: ev.Keypad, Mods: Modifiers(ev.Mods)})
 		}
 	case platform.TextInput:
 		rt.editEvent(rt.replaced(editEvent{kind: editInsert, text: ev.Text}, ev))
@@ -316,6 +323,39 @@ func (s *state) pointer(rt *engine) (x, y float32) {
 }
 
 const interactive = flagClickable | flagFocusable | flagEditable | flagSelectable | flagDragWindow | flagDraggable | flagTrackPointer
+
+// dragRegionAt reports whether a finger landing at x, y moves the
+// window, as a press of the first button does there (pointerDown): the
+// first interactive element under it is a drag region (DragWindow) and
+// nothing else, and nothing around it scrolls, as a sidebar that is a
+// drag region does, which the finger scrolls instead. An element's
+// handler (HandleInput) may still take the press there.
+//
+// Cloudy: a finger landing on an element that follows a held press
+// (Dragged, Draggable, a slider) is the mouse's too, even inside a scroll
+// container, so that it drags the slider rather than scrolling the page,
+// where the gesture would only tap it. A drag source is not (a list's
+// rows that reorder or drag a song away): the finger scrolls its list,
+// and press and hold opens its menu.
+func (rt *engine) dragRegionAt(x, y float32) bool {
+	drag := false
+	for _, id := range rt.hitChain(x, y) {
+		s := rt.states[id]
+		switch {
+		case s == nil:
+		case !drag && s.flags&flagDraggable != 0 && !s.drags():
+			return true
+		case s.flags&flagScrollY != 0 && s.contentH > float64(s.h), s.flags&flagScrollX != 0 && s.contentW > float64(s.w):
+			return false
+		case !drag && s.flags&interactive != 0:
+			if s.flags&flagDragWindow == 0 || s.flags&(interactive&^flagDragWindow) != 0 {
+				return false
+			}
+			drag = true
+		}
+	}
+	return drag
+}
 
 func (rt *engine) pointerDown(x, y float32, button int, mods Modifiers, clicks int) {
 	rt.downing++
@@ -791,7 +831,7 @@ func (rt *engine) keyDownPhysical(mods Modifiers, key, physical Key, repeat bool
 	if key == KeyEscape && mods == 0 && rt.dragCancel() {
 		return true
 	}
-	if h := rt.focusHandler(); h != nil && !rt.claimed(k) && rt.deliver(h, InputEvent{Kind: InputKeyDown, Key: key, PhysicalKey: physical, Mods: mods, Repeat: repeat}) {
+	if h := rt.focusHandler(); h != nil && !rt.claimed(k) && rt.deliver(h, InputEvent{Kind: InputKeyDown, Key: key, PhysicalKey: physical, Keypad: rt.keypad, Mods: mods, Repeat: repeat}) {
 		rt.blinkStart = rt.now()
 		return true
 	}

@@ -676,6 +676,18 @@ var macKeys = map[uint16]platform.Key{
 	0x6E: platform.KeyContextMenu,
 }
 
+// keypadCode reports whether a key event is of the numeric keypad, by its
+// virtual key code: kVK_ANSI_KeypadDecimal (0x41) to kVK_ANSI_Keypad9
+// (0x5C), less 0x4C (Enter) and the codes between that are not keys.
+func keypadCode(ev id) bool {
+	switch code := uint16(send(ev, "keyCode")); code {
+	case 0x41, 0x43, 0x45, 0x4B, 0x4E, 0x51:
+		return true
+	default:
+		return code >= 0x52 && code <= 0x5C && code != 0x5A
+	}
+}
+
 func eventKey(ev id) platform.Key {
 	code := uint16(send(ev, "keyCode"))
 	if k, ok := macKeys[code]; ok {
@@ -1034,7 +1046,7 @@ func registerSurfaceClass() {
 			// giving the composition up, as GTK's and IMM32's filtering
 			// keeps them on Linux and Windows.
 			if !ime || !s.hasMarkedText() {
-				s.send(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: eventKey(ev), PhysicalKey: physicalKey(ev), Mods: mods, Repeat: sendBool(ev, "isARepeat")})
+				s.send(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: eventKey(ev), PhysicalKey: physicalKey(ev), Keypad: keypadCode(ev), Mods: mods, Repeat: sendBool(ev, "isARepeat")})
 			}
 			// Input methods see the key while a text input has the focus;
 			// they answer with insertText: or setMarkedText:.
@@ -1056,7 +1068,7 @@ func registerSurfaceClass() {
 		}),
 		method("keyUp:", func(self id, _ objc.SEL, ev id) {
 			if s := b().surfaceOf(self); s != nil {
-				s.send(platform.SurfaceEvent{Kind: platform.KeyReleased, Key: eventKey(ev), PhysicalKey: physicalKey(ev), Mods: eventMods(ev)})
+				s.send(platform.SurfaceEvent{Kind: platform.KeyReleased, Key: eventKey(ev), PhysicalKey: physicalKey(ev), Keypad: keypadCode(ev), Mods: eventMods(ev)})
 			}
 		}),
 		method("flagsChanged:", func(self id, _ objc.SEL, ev id) {

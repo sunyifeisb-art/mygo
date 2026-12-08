@@ -5,7 +5,6 @@ package mygo
 import (
 	"context"
 	"errors"
-	"io"
 	"time"
 )
 
@@ -31,6 +30,8 @@ type Update struct {
 	Notes   string
 	// Date is when the update was built.
 	Date time.Time
+	// Older reports that Version comes before the running one.
+	Older bool
 }
 
 // Enabled reports whether the app can update itself: not in browsers.
@@ -41,17 +42,13 @@ func (u *UpdaterModule) Check(ctx context.Context) (*Update, error) {
 	return nil, ErrUpdatesDisabled
 }
 
-// UpdateSource is where Updater gets updates from instead of the feed that
-// mygo.config.ts configures. Browsers do not update apps.
-type UpdateSource interface {
-	// Manifest returns the manifest of the running platform.
-	Manifest(ctx context.Context, prereleases bool) (io.ReadCloser, error)
-	// Open returns the file at url, which the manifest names.
-	Open(ctx context.Context, url string) (io.ReadCloser, error)
+// CheckAny returns ErrUpdatesDisabled.
+func (u *UpdaterModule) CheckAny(ctx context.Context) (*Update, error) {
+	return nil, ErrUpdatesDisabled
 }
 
-// SetSource does nothing: browsers do not update apps.
-func (u *UpdaterModule) SetSource(s UpdateSource) {}
+// SetPrereleaseTag does nothing: browsers do not update apps.
+func (u *UpdaterModule) SetPrereleaseTag(tag string) {}
 
 // SetPrereleases does nothing: browsers do not update apps.
 func (u *UpdaterModule) SetPrereleases(on bool) {}

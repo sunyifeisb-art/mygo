@@ -358,6 +358,8 @@ type System struct {
 	familiesGen uint64
 	// lang is the language of texts whose style names none (SetLanguage).
 	lang string
+	// scripted are the families DefineFamily defined.
+	scripted map[string]ScriptFamilies
 	// fonts caches the font of each style.
 	fonts map[Style]*Font
 
@@ -1000,6 +1002,7 @@ func (s *System) Metrics(style Style) (ascent, descent, lineHeight float32) {
 
 // font returns the font of a style.
 func (s *System) font(style Style) *Font {
+	style.Family = s.baseFamily(style.Family)
 	key := Style{Family: style.Family, Size: style.FontSize(), Weight: style.weight(), Italic: style.Italic}
 	if f, ok := s.fonts[key]; ok {
 		return f
@@ -1147,6 +1150,7 @@ func (s *System) paragraph(out []Line, p Params, spans []Span, runes []rune, sta
 	}
 	rtl := isRTL(text, p.RTL)
 	spans = spansIn(spans, start, start+len(text))
+	p.Style, spans = s.splitScripts(text, p.Style, spans)
 	var hy *hyphens
 	if slices.Contains(text, softHyphen) {
 		hy = &hyphens{e: s.engine(), style: p.Style, spans: spans}

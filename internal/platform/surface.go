@@ -443,6 +443,15 @@ const (
 	// SurfaceScrollToTop reports a tap on iOS's status bar, which sends what
 	// scrolls under it back to its top.
 	SurfaceScrollToTop
+	// DragRegionAt asks whether a finger landing at X, Y moves the
+	// window, as the mouse's press does on a drag region of a title bar
+	// the content draws (ui's DragWindow), but for one that scrolls, which
+	// the finger scrolls: WindowHandler.SurfaceEvent reports it, and
+	// changes nothing. A backend that makes taps of fingers itself
+	// (TouchGesture), which press only as they lift, asks as a finger
+	// lands, and leaves one that does to the system's mouse, whose press
+	// moves the window (Windows).
+	DragRegionAt
 )
 
 // EditCommands are the menu roles of edit commands, which native UI takes as
@@ -474,10 +483,15 @@ type SurfaceEvent struct {
 	// whatever the active layout types; KeyUnknown where the backend does
 	// not report it. Key and PhysicalKey agree on a US layout.
 	PhysicalKey Key
-	Mods        Modifiers
-	Repeat      bool
-	Text        string
-	Caret       int
+	// Keypad marks a key of the numeric keypad: its digits come as Key0
+	// to Key9, as the row over the letters types them, its minus, point
+	// and slash as KeyMinus, KeyPeriod and KeySlash, its plus as KeyEqual.
+	// A global shortcut tells them apart (accelerator Num1, NumAdd).
+	Keypad bool
+	Mods   Modifiers
+	Repeat bool
+	Text   string
+	Caret  int
 	// Replace makes TextInput replace, and TextComposition compose over,
 	// the runes From to To of the last TextInputState.Text, instead of the
 	// selection.

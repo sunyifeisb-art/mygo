@@ -108,17 +108,23 @@ func (p *Painter) paintEffect(e *node) bool {
 	cv.img.Transient = e.cache == nil
 	dx, dy := -x0/s, -y0/s
 	world := e.world
+	// Those inside turned, rotated or scaled, map their layout through
+	// transforms of their own, in the window's space: moved with the
+	// layout, they must move too, or they draw where the subtree was, off
+	// the bitmap, and a line of words lying on their side in a column
+	// that slid through an effect showed nothing.
+	turned := anyWorld(e)
 	render := func(cp *Painter) {
 		e.effecting = true
 		// The subtree in e's own space, moved to the bitmap's corner:
 		// positions shift, and the transforms of those transformed lose
 		// e's own, as a layer of e's content.
 		shift(e, dx, dy)
-		if world.Set {
+		if turned {
 			unworld(e, world, dx, dy)
 		}
 		cp.element(e)
-		if world.Set {
+		if turned {
 			restoreVisual(e)
 		}
 		shift(e, -dx, -dy)
@@ -148,7 +154,8 @@ func (p *Painter) paintEffect(e *node) bool {
 
 // unworld takes off the transform w of e's subtree, laid out as it moved
 // by (dx, dy): each one's maps its layout, moved, as w's inverse does
-// what it mapped before, so that e itself draws untransformed.
+// what it mapped before, so that e itself draws untransformed. With w
+// unset, each moves with the layout.
 func unworld(e *node, w scene.Affine, dx, dy float32) {
 	inv, ok := w.Inverse()
 	if !ok {
@@ -169,6 +176,19 @@ func unworld(e *node, w scene.Affine, dx, dy float32) {
 		}
 	}
 	walk(e)
+}
+
+// anyWorld reports whether e or any inside it has a transform.
+func anyWorld(e *node) bool {
+	if e.world.Set {
+		return true
+	}
+	for ch := e.first; ch != nil; ch = ch.next {
+		if anyWorld(ch) {
+			return true
+		}
+	}
+	return false
 }
 
 // nearIdentity reports whether m is the identity within rounding, as

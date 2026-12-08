@@ -9,8 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
-	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -140,32 +138,32 @@ func TestUpdater(t *testing.T) {
 	if _, err := Updater.Check(ctx); err != ErrUpdatesDisabled {
 		t.Errorf("Check without updates: %v", err)
 	}
-	up, err := checkUpdate(ctx, feedSource(srv.URL+"/update.json"), key, "1.1.9", false)
+	up, err := checkUpdate(ctx, srv.URL+"/update.json", key, "1.1.9", checkOptions{})
 	if err != nil || up == nil || up.Version != "1.2.0" || up.Notes != "- Faster" || up.Date.Year() != 2026 {
 		t.Fatalf("checkUpdate = %+v, %v", up, err)
 	}
 	// An app on a prerelease, whose user turned prereleases off, takes no
 	// older version, and the release of its version once there is one.
 	for _, current := range []string{"1.2.0", "1.10.0", "1.3.0-beta.1"} {
-		if up, err := checkUpdate(ctx, feedSource(srv.URL+"/update.json"), key, current, false); up != nil || err != nil {
+		if up, err := checkUpdate(ctx, srv.URL+"/update.json", key, current, checkOptions{}); up != nil || err != nil {
 			t.Errorf("checkUpdate from %s = %+v, %v", current, up, err)
 		}
 	}
-	if up, err := checkUpdate(ctx, feedSource(srv.URL+"/update.json"), key, "1.2.0-rc.1", false); err != nil || up == nil || up.Version != "1.2.0" {
+	if up, err := checkUpdate(ctx, srv.URL+"/update.json", key, "1.2.0-rc.1", checkOptions{}); err != nil || up == nil || up.Version != "1.2.0" {
 		t.Errorf("checkUpdate from 1.2.0-rc.1 = %+v, %v", up, err)
 	}
 	// Feeds of updates.url are the same with prereleases on.
-	if up, err := checkUpdate(ctx, feedSource(srv.URL+"/update.json"), key, "1.1.9", true); err != nil || up == nil || up.Version != "1.2.0" {
+	if up, err := checkUpdate(ctx, srv.URL+"/update.json", key, "1.1.9", checkOptions{pre: true}); err != nil || up == nil || up.Version != "1.2.0" {
 		t.Errorf("checkUpdate with prereleases = %+v, %v", up, err)
 	}
-	if _, err := checkUpdate(ctx, feedSource("http://example.com/update.json"), key, "1.0.0", false); err == nil || !strings.Contains(err.Error(), "HTTPS") {
+	if _, err := checkUpdate(ctx, "http://example.com/update.json", key, "1.0.0", checkOptions{}); err == nil || !strings.Contains(err.Error(), "HTTPS") {
 		t.Errorf("plain HTTP: %v", err)
 	}
 
 	target, main := installedApp(t)
 	quit := runningApp(t)
 	var progress [2]int64
-	err = installUpdate(ctx, httpGet, up.manifest, key, up.current, target, func(n, total int64) { progress = [2]int64{n, total} })
+	err = installUpdate(ctx, up.manifest, key, up.current, target, func(n, total int64) { progress = [2]int64{n, total} })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,16 +183,16 @@ func TestUpdater(t *testing.T) {
 	target, main = installedApp(t)
 	bad := up.manifest
 	bad.Signature = base64.StdEncoding.EncodeToString(make([]byte, 64))
-	if err := installUpdate(ctx, httpGet, bad, key, up.current, target, nil); err == nil || !strings.Contains(err.Error(), "signed") {
+	if err := installUpdate(ctx, bad, key, up.current, target, nil); err == nil || !strings.Contains(err.Error(), "signed") {
 		t.Errorf("bad signature: %v", err)
 	}
 	otherKey, _, _ := ed25519.GenerateKey(nil)
-	if err := installUpdate(ctx, httpGet, up.manifest, base64.StdEncoding.EncodeToString(otherKey), up.current, target, nil); err == nil {
+	if err := installUpdate(ctx, up.manifest, base64.StdEncoding.EncodeToString(otherKey), up.current, target, nil); err == nil {
 		t.Error("an update signed with another key was installed")
 	}
 	short := up.manifest
 	short.Size++
-	if err := installUpdate(ctx, httpGet, short, key, up.current, target, nil); err == nil || !strings.Contains(err.Error(), "bytes") {
+	if err := installUpdate(ctx, short, key, up.current, target, nil); err == nil || !strings.Contains(err.Error(), "bytes") {
 		t.Errorf("wrong size: %v", err)
 	}
 	if b, _ := os.ReadFile(main); string(b) != "v1" {
@@ -205,7 +203,7 @@ func TestUpdater(t *testing.T) {
 func TestUpdaterDelta(t *testing.T) {
 	ctx := context.Background()
 	srv, key, m, requests := updateServer(t, "1.2.0", "v2, a bigger version", "1.1.9")
-	up, err := checkUpdate(ctx, feedSource(srv.URL+"/update.json"), key, "1.1.9", false)
+	up, err := checkUpdate(ctx, srv.URL+"/update.json", key, "1.1.9", checkOptions{})
 	if err != nil || len(up.manifest.Deltas) != 1 {
 		t.Fatalf("checkUpdate = %+v, %v", up, err)
 	}
@@ -216,7 +214,7 @@ func TestUpdaterDelta(t *testing.T) {
 		if corrupt {
 			os.WriteFile(filepath.Join(target, "code"), newCode[:1000], 0o644)
 		}
-		err := installUpdate(ctx, httpGet, m, key, current, target, func(n, total int64) { progress = append(progress, [2]int64{n, total}) })
+		err := installUpdate(ctx, m, key, current, target, func(n, total int64) { progress = append(progress, [2]int64{n, total}) })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -307,13 +305,13 @@ func TestUpdaterWaitsForTheAppToExit(t *testing.T) {
 	}
 	ctx := context.Background()
 	srv, key, _, _ := updateServer(t, "1.2.0", "v2", "")
-	up, err := checkUpdate(ctx, feedSource(srv.URL+"/update.json"), key, "1.1.9", false)
+	up, err := checkUpdate(ctx, srv.URL+"/update.json", key, "1.1.9", checkOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	target, main := installedApp(t)
 	quit := runningApp(t)
-	if err := installUpdate(ctx, httpGet, up.manifest, key, up.current, target, nil); err != nil {
+	if err := installUpdate(ctx, up.manifest, key, up.current, target, nil); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(300 * time.Millisecond)
@@ -335,7 +333,7 @@ func TestUpdaterWaitsForOpenFiles(t *testing.T) {
 	}
 	ctx := context.Background()
 	srv, key, _, _ := updateServer(t, "1.2.0", "v2", "")
-	up, err := checkUpdate(ctx, feedSource(srv.URL+"/update.json"), key, "1.1.9", false)
+	up, err := checkUpdate(ctx, srv.URL+"/update.json", key, "1.1.9", checkOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +346,7 @@ func TestUpdaterWaitsForOpenFiles(t *testing.T) {
 	}
 	t.Cleanup(func() { f.Close() })
 	time.AfterFunc(500*time.Millisecond, func() { f.Close() })
-	if err := installUpdate(ctx, httpGet, up.manifest, key, up.current, target, nil); err != nil {
+	if err := installUpdate(ctx, up.manifest, key, up.current, target, nil); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(main); string(b) != "v2" {
@@ -377,95 +375,5 @@ func TestUpdaterPrereleases(t *testing.T) {
 	Updater.SetPrereleases(false)
 	if Updater.Prereleases() {
 		t.Error("SetPrereleases(false) did not turn them off")
-	}
-}
-
-// testSource serves the update of updateServer as an update service of the
-// app's own could: its manifest names the files by ids that only Open
-// knows, and Open reads them from srv with a client of its own.
-type testSource struct {
-	srv *httptest.Server
-	m   update.Manifest
-	// pre holds the prereleases argument of each call of Manifest, and
-	// opened the URL of each call of Open.
-	pre    []bool
-	opened []string
-}
-
-func (s *testSource) Manifest(ctx context.Context, pre bool) (io.ReadCloser, error) {
-	s.pre = append(s.pre, pre)
-	b, err := json.Marshal(s.m)
-	return io.NopCloser(bytes.NewReader(b)), err
-}
-
-func (s *testSource) Open(ctx context.Context, url string) (io.ReadCloser, error) {
-	s.opened = append(s.opened, url)
-	name, ok := strings.CutPrefix(url, "service:")
-	if !ok {
-		return nil, fmt.Errorf("%s is not a file of the service", url)
-	}
-	resp, err := s.srv.Client().Get(s.srv.URL + "/" + name)
-	if err != nil {
-		return nil, err
-	}
-	return resp.Body, nil
-}
-
-func TestUpdaterSource(t *testing.T) {
-	ctx := context.Background()
-	srv, key, m, requests := updateServer(t, "1.2.0", "v2", "")
-	// httpGet refuses this URL: only the source can download it.
-	m.URL = "service:app.tar.gz"
-	src := &testSource{srv: srv, m: m}
-	up, err := checkUpdate(ctx, src, key, "1.1.9", true)
-	if err != nil || up == nil || up.Version != "1.2.0" || up.Notes != "- Faster" {
-		t.Fatalf("checkUpdate = %+v, %v", up, err)
-	}
-	if len(src.pre) != 1 || !src.pre[0] || requests("/update.json") != 0 {
-		t.Errorf("Manifest got prereleases %v, and the feed was read %d times", src.pre, requests("/update.json"))
-	}
-
-	target, main := installedApp(t)
-	quit := runningApp(t)
-	if err := installUpdate(ctx, up.source.Open, up.manifest, key, up.current, target, nil); err != nil {
-		t.Fatal(err)
-	}
-	quit()
-	if b, _ := os.ReadFile(main); string(b) != "v2" {
-		t.Errorf("after the update main = %q", b)
-	}
-	if len(src.opened) != 1 || src.opened[0] != "service:app.tar.gz" || requests("/app.tar.gz") != 1 {
-		t.Errorf("opened %q, and the archive was downloaded %d times", src.opened, requests("/app.tar.gz"))
-	}
-
-	// A source's updates are checked as the feed's: Check refuses one that
-	// is not signed, and Install one that is signed badly, which changes
-	// nothing.
-	src.m.Signature = ""
-	if up, err := checkUpdate(ctx, src, key, "1.1.9", false); err == nil {
-		t.Errorf("an unsigned update was offered: %+v", up)
-	}
-	src.m.Signature = base64.StdEncoding.EncodeToString(make([]byte, 64))
-	up, err = checkUpdate(ctx, src, key, "1.1.9", false)
-	if err != nil || up == nil {
-		t.Fatalf("checkUpdate = %+v, %v", up, err)
-	}
-	target, main = installedApp(t)
-	if err := installUpdate(ctx, up.source.Open, up.manifest, key, up.current, target, nil); err == nil || !strings.Contains(err.Error(), "signed") {
-		t.Errorf("bad signature: %v", err)
-	}
-	if b, _ := os.ReadFile(main); string(b) != "v1" {
-		t.Errorf("a refused update changed main to %q", b)
-	}
-
-	// SetSource sets the source that Check reads, and nil the feed again.
-	t.Cleanup(func() { Updater.SetSource(nil) })
-	Updater.SetSource(src)
-	if s := updateSource.Load(); s == nil || *s != UpdateSource(src) {
-		t.Error("SetSource did not set the source")
-	}
-	Updater.SetSource(nil)
-	if updateSource.Load() != nil {
-		t.Error("SetSource(nil) did not restore the feed")
 	}
 }

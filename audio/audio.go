@@ -30,7 +30,9 @@ import (
 	"time"
 )
 
-// The output's format: every player is resampled to it.
+// The output's format: every player is resampled to it. sampleRate is the
+// rate it plays at but where it takes its device for itself (SetExclusive),
+// at the rate SetRate asks for, which outRate is then.
 const (
 	sampleRate = 48000
 	channels   = 2
@@ -38,6 +40,9 @@ const (
 
 // mu guards the voices playing and the state of every player.
 var mu sync.Mutex
+
+// outRate is the rate the output plays at now, under mu.
+var outRate = sampleRate
 
 // A Decoder decodes audio as interleaved float32 samples in [-1, 1], one
 // per channel for each frame. Formats registered with RegisterFormat
@@ -279,6 +284,8 @@ func (p *Player) Play() {
 		v.reset(0)
 	}
 	v.playing = true
+	// Playing again, the output keeps the device as long as ever (Yield).
+	yieldAsked = false
 	if !v.active {
 		// A sound starting at its start starts at once; one resuming in
 		// the middle fades in, as one pausing fades out, without a click.
@@ -291,10 +298,12 @@ func (p *Player) Play() {
 	}
 }
 
-// PlayWith starts the player when other reaches frame frame of its source,
-// for a change from one song to the next heard as one: the player stays
-// silent until then, and the other is left to play on. It starts at once
-// if other is past that frame, at its end, or gone.
+// PlayWith plays from where the player is, starting the moment other
+// reaches frame of its source, to the frame of the output: so two players
+// line up exactly, as one song coming in under another must. While other
+// is paused it waits too; once other is past frame, at its end or closed,
+// it starts at once. It starts at full volume, without the fade in of a
+// player resuming in the middle: a fade, if any, is the caller's.
 func (p *Player) PlayWith(other *Player, frame int64) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -307,6 +316,7 @@ func (p *Player) PlayWith(other *Player, frame int64) {
 		v.reset(0)
 	}
 	v.playing = true
+	yieldAsked = false
 	v.with, v.withAt, v.wait = other.v, frame, 0
 	v.snap, v.fadeIn = true, false
 	if !v.active {
@@ -316,20 +326,9 @@ func (p *Player) PlayWith(other *Player, frame int64) {
 	}
 }
 
-// SetRate asks for the rate the output plays at while it has its device to
-// itself (SetExclusive): a music player asks for the rate of the track it
-// plays, so that it is heard as decoded. This output shares its device with
-// the rest of the system and plays at sampleRate whatever is asked.
-func SetRate(hz int) {}
-
-// Yield gives the output device back once nothing plays, where the app has
-// it to itself. This output shares its device and never holds it, so there
-// is nothing to give back.
-func Yield() {}
-
-// SetSoftClip sets whether what is mixed above 0.95 of full scale is
-// bent towards full scale rather than cut there, so that a change from one
-// song to the next, both heard at once, does not crackle.
+// SetSoftClip sets whether what is mixed above 0.95 of full scale
+// is bent smoothly towards it, rather than cut at it: for two sounds whose
+// sum, unlike either, may pass full scale. Below the knee nothing changes.
 func SetSoftClip(on bool) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -563,14 +562,16 @@ const (
 	// and other long audio: it plays on through the moments the system
 	// keeps an app waiting, as macOS does while its appearance changes,
 	// where the interactive latency runs dry and is heard to stop. Plays,
-	// pauses, seeks and volume changes are heard that much later.
+	// pauses, seeks and volume changes are heard that much later. On
+	// Windows, whose audio engine runs the mixing thread as one of its own
+	// (MMCSS), it is 100 ms, so that they are heard sooner.
 	LatencyPlayback
 )
 
 // ahead returns how much the output holds before it is heard.
 func (l Latency) ahead() time.Duration {
 	if l == LatencyPlayback {
-		return 250 * time.Millisecond
+		return playbackAhead
 	}
 	return 40 * time.Millisecond
 }

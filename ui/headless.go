@@ -39,6 +39,8 @@ type headless struct {
 	opened        []string
 	// escapes counts the Escapes nothing handled.
 	escapes int
+	// drags counts the presses that began moving the window (DragWindow).
+	drags   int
 	openErr error
 	// later are what the view asked to run after the frame, as a window
 	// posts them to the main thread.
@@ -113,7 +115,7 @@ func (h *headless) setCursor(c Cursor)                         { h.cursor = c }
 func (h *headless) setTextInput(t platform.TextInputState)     { h.ime = t }
 func (h *headless) updateAccessibility(t *platform.AccessTree) { h.keepAccess(t) }
 func (h *headless) writeClipboard(s string)                    { h.clipboard, h.clipboardData = s, transfer.Data{} }
-func (h *headless) startDrag()                                 {}
+func (h *headless) startDrag()                                 { h.drags++ }
 func (h *headless) setDropFormats([]transfer.Format)           {}
 func (h *headless) readClipboard() string {
 	if r := h.reading; r != nil {
@@ -852,6 +854,10 @@ func (t *Tester) SetClipboardData(d transfer.Data) {
 
 // Cursor returns the pointer shape the view shows.
 func (t *Tester) Cursor() Cursor { return t.h.cursor }
+
+// WindowDrags returns how many presses began moving the window: a press
+// of the first button on a DragWindow handle that is nothing else.
+func (t *Tester) WindowDrags() int { return t.h.drags }
 
 // OpenedURLs returns the links the view opened.
 func (t *Tester) OpenedURLs() []string { return t.h.opened }

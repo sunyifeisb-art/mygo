@@ -23,6 +23,14 @@ menu a menu button opens. Over elements inside one another, the innermost
 one's tip shows, and one tip shows at a time. Give one to buttons showing
 only an icon, and to what a label alone does not explain.
 
+`TooltipAt` puts the tip elsewhere, as `AttachTo` does, beside an element of
+your choosing: a button inside a field whose popup opens below it shows its
+tip after the field:
+
+```go
+scan.TooltipAt("Scan", field, ui.AnchorEnd, ui.AnchorStart)
+```
+
 The tip takes the theme's `Inverse` and `InverseText` colors, its text and
 background turned over unless the theme sets them (see
 [themes](styling.md#themes)).

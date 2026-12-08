@@ -62,6 +62,7 @@ type window struct {
 	caption                *captionBar // the controls in its place, nil if they failed
 	buttonsTheme           string      // "light" or "dark" for the controls (SetWindowButtonsTheme), "" as the app
 	topEdge                uintptr     // the window over the top resize border of one without a caption (topedge.go), or 0
+	sideEdges              [3]uintptr  // those over the left, right and bottom ones, where the client area covers them (clientFrame)
 	noRedirect             bool        // no redirection bitmap, for a material behind the page
 	fullScreen             bool
 	reframing              bool     // SetFullScreen is changing the frame
@@ -73,6 +74,20 @@ type window struct {
 		value float64
 	}
 	icons [2]uintptr // small and big, from SetIcon
+	// buttonCreated is set once Explorer made the taskbar button; thumbs
+	// are the buttons of its thumbnail toolbar (thumbbar.go), with their
+	// icons, and thumbsAdded whether the toolbar has them.
+	buttonCreated bool
+	thumbs        []platform.ThumbButton
+	thumbIcons    []uintptr
+	thumbsAdded   bool
+	// thumbnail is the image shown as the taskbar thumbnail in place of
+	// the window (iconicthumb.go), nil for the window. thumbRoom is the
+	// room DWM last asked a thumbnail to fit in, zero before it asks, and
+	// thumbReady the thumbnail it last took, given again at once.
+	thumbnail  iconicImage
+	thumbRoom  [2]int
+	thumbReady *thumbPixels
 	// surface shows the content MyGo draws, in place of the webview.
 	surface *surface
 	// webViews are the web views under the surface (webview_embed.go), and
@@ -295,6 +310,9 @@ func (w *window) placeInitially() {
 		mon = monitorAt(o.X, o.Y)
 	}
 	dpi := monitorDPI(mon)
+	if d, ok := dpiAt(o.X, o.Y); ok && !o.Center {
+		dpi = d // see SetBounds
+	}
 	width, height := toPx(o.Width, dpi), toPx(o.Height, dpi)
 	if o.UseContentSize {
 		width, height = w.outerSize(width, height, dpi)
@@ -402,8 +420,19 @@ func (w *window) monitor() uintptr {
 
 // message handles a window message; ok false lets DefWindowProc run.
 func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
+	if m == wmDwmSendIconicThumbnail {
+		w.sendIconicThumbnail(lp)
+		return 0, true
+	}
+	if m == wmDwmSendIconicLivePreviewBitmap && w.thumbnail != nil {
+		w.sendLivePreview()
+		return 0, true
+	}
 	if m == w.b.taskbarButtonCreated && m != 0 {
+		// A new button, which has no thumbnail toolbar yet.
+		w.buttonCreated, w.thumbsAdded = true, false
 		w.applyTaskbar()
+		w.applyThumbs()
 		return 0, true
 	}
 	if w.opts.Flyout != nil {
@@ -520,7 +549,7 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 			// yet: see fillUncovered.
 			brush = w.surface.bgBrush
 		}
-		if brush != 0 && w.vibrancy == "" {
+		if brush != 0 && !w.material() {
 			var r rect
 			procGetClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&r)))
 			procFillRect.Call(wp, uintptr(unsafe.Pointer(&r)), brush)
@@ -537,6 +566,9 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 		}
 		return 0, false
 	case wmCommand:
+		if w.thumbClicked(wp) {
+			return 0, true
+		}
 		if hiword(wp) == 0 && lp == 0 { // a menu item
 			w.b.menuCommand(loword(wp), w)
 			return 0, true
@@ -584,7 +616,7 @@ func (w *window) sized(kind uintptr) {
 	if kind != sizeMinimized {
 		w.layoutControls()
 	}
-	if w.vibrancy != "" && kind != sizeMinimized {
+	if w.material() && kind != sizeMinimized {
 		w.extendGlass(false)
 	}
 	switch kind {
@@ -751,7 +783,7 @@ func (w *window) frameCalcSize(wp, lp uintptr) uintptr {
 		}
 		return 0
 	}
-	if windowLong(w.hwnd, gwlStyle)&wsThickFrame != 0 {
+	if windowLong(w.hwnd, gwlStyle)&wsThickFrame != 0 && !clientFrame() {
 		top := params.Rgrc[0].Top
 		procDefWindowProcW.Call(w.hwnd, wmNCCalcSize, wp, lp)
 		params.Rgrc[0].Top = top
@@ -817,6 +849,11 @@ func (w *window) cleanup() {
 	if w.topEdge != 0 {
 		delete(w.b.topEdges, w.topEdge)
 	}
+	for _, e := range w.sideEdges {
+		if e != 0 {
+			delete(w.b.topEdges, e)
+		}
+	}
 	if w.controller != 0 {
 		comCall(w.controller, ctlClose)
 		release(w.settings)
@@ -835,6 +872,8 @@ func (w *window) cleanup() {
 		w.bgBrush = 0
 	}
 	w.freeIcons()
+	destroyIcons(w.thumbIcons)
+	w.thumbIcons = nil
 	delete(w.b.windows, w.hwnd)
 }
 
@@ -882,7 +921,40 @@ func (w *window) rectToDIP(r rect) platform.Rect {
 
 func (w *window) SetBounds(r platform.Rect) {
 	dpi := dpiOf(w.hwnd)
-	procSetWindowPos.Call(w.hwnd, 0, uintptr(toPx(r.X, dpi)), uintptr(toPx(r.Y, dpi)), uintptr(toPx(r.Width, dpi)), uintptr(toPx(r.Height, dpi)), swpNoZOrder|swpNoActivate)
+	// Where it goes is in the DIPs of the monitor there, as Bounds and
+	// Displays give them, not in those of the monitor the window leaves:
+	// with mixed scales a spot kept on a 100% monitor came back half as
+	// far again from a 150% one, and then further at each move.
+	at := dpi
+	if d, ok := dpiAt(r.X, r.Y); ok {
+		at = d
+	}
+	x, y := uintptr(toPx(r.X, at)), uintptr(toPx(r.Y, at))
+	procSetWindowPos.Call(w.hwnd, 0, x, y, uintptr(toPx(r.Width, dpi)), uintptr(toPx(r.Height, dpi)), swpNoZOrder|swpNoActivate)
+	if now := dpiOf(w.hwnd); now != dpi {
+		// On another monitor, which rescaled it about its own suggestion:
+		// put it exactly where it was asked to go, at that monitor's size.
+		procSetWindowPos.Call(w.hwnd, 0, x, y, uintptr(toPx(r.Width, now)), uintptr(toPx(r.Height, now)), swpNoZOrder|swpNoActivate)
+	}
+}
+
+// dpiAt returns the DPI of the monitor holding the point (x, y), given in
+// DIPs as Displays reports monitors: each one's pixels over its own DPI.
+// Main thread only.
+func dpiAt(x, y int) (int, bool) {
+	dpi, found := 0, false
+	enumMonitors(func(m uintptr) {
+		if found {
+			return
+		}
+		d := monitorDPI(m)
+		r := monitorInfo(m).Monitor
+		left, top := toDIP(r.Left, d), toDIP(r.Top, d)
+		if x >= left && y >= top && x < left+toDIP(r.Right-r.Left, d) && y < top+toDIP(r.Bottom-r.Top, d) {
+			dpi, found = d, true
+		}
+	})
+	return dpi, found
 }
 
 func (w *window) Bounds() platform.Rect {
@@ -1179,7 +1251,7 @@ func (w *window) applyWebViewBackground() {
 	defer release(ctl2)
 	var c uint32 = 0xFFFFFFFF // opaque white: A, R, G, B bytes
 	switch {
-	case w.vibrancy != "":
+	case w.material():
 		c = 0
 	case w.opts.Transparent && (w.bg == nil || !w.noRedirect):
 		c = 0
@@ -1217,7 +1289,7 @@ func (w *window) updateLayered() {
 // along the top of the client area.
 func (w *window) SetHasShadow(v bool) {
 	w.shadow = v
-	if !w.captionless() || w.vibrancy != "" {
+	if !w.captionless() || w.material() {
 		return
 	}
 	m := margins{}
@@ -1307,19 +1379,27 @@ func (w *window) SetVibrancy(material string) {
 	backdrop := backdropFor(material)
 	w.extendGlass(true)
 	procDwmSetWindowAttribute.Call(w.hwnd, dwmwaSystemBackdropType, uintptr(unsafe.Pointer(&backdrop)), 4)
-	if material == "" && w.captionless() && w.shadow {
+	if !w.material() && w.captionless() && w.shadow {
 		w.SetHasShadow(true)
 	}
 	w.withWebView(w.applyWebViewBackground)
 	procInvalidateRect(w.hwnd)
 }
 
+// material reports whether the window has a material DWM can draw. Before
+// Windows 11 22H2 it draws none, and a frame extended over the window
+// only shows the frame's own color: on Windows 10 the borders that resize
+// the window, left, right and below, which are otherwise invisible, turn
+// white, in the dark too. Such a window is drawn as one without a
+// material.
+func (w *window) material() bool { return w.vibrancy != "" && systemBackdrops() }
+
 // extendGlass extends the frame where the material shows, behind the
 // page: over the whole client area, or nowhere without a material. With
 // always it extends the frame even when its extension has not changed.
 func (w *window) extendGlass(always bool) {
 	m := margins{}
-	if w.vibrancy != "" {
+	if w.material() {
 		var r rect
 		procGetClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&r)))
 		m = glassMargins(w.glassFromBottom(), r.Bottom-r.Top)

@@ -149,8 +149,39 @@ again, which drops what it held.
 |---|---|
 | macOS | an Audio Queue on the default output, which follows it |
 | Linux | PulseAudio's simple API (which PipeWire serves as well), else ALSA's default device |
-| Windows | WASAPI in shared mode, opened again when the default output changes |
+| Windows | WASAPI in shared mode, opened again when the default output changes; in exclusive mode where asked (below) |
 | browsers | an AudioWorklet; a page may start audio only after the user interacted with it, so it starts on the first click or key |
+
+### The device to itself
+
+A music player may ask for the output to have its device to itself, as
+WASAPI's exclusive mode on Windows does: `audio.SetExclusive(true)`, and
+`audio.SetRate` the rate of the track it plays. The output then plays at
+that rate, in a format the device takes (32, 24 or 16 bit integers, or
+floats), with neither the system's mixer nor its resampler between: a
+player at that rate, at volume 1 and speed 1, reaches the device sample
+for sample. A sample the device's format holds exactly is written as it
+is; others are dithered. Asking for another rate opens the device again,
+which drops the few milliseconds it held; where the device takes no such
+rate, it plays at the nearest it takes, a multiple first, and players are
+resampled to it.
+
+```go
+audio.SetExclusive(true)
+audio.SetRate(track.SampleRate())
+player.Play()
+
+f, open := audio.OutputFormat() // {Rate: 96000, Bits: 24, Exclusive: true}
+```
+
+Nothing else plays through the device meanwhile, and the system's volume
+for the app does nothing: `SetVolume` still does. Where the output cannot
+have the device, it plays shared, as without, and `OutputFormat` says why
+in `Shared`: `ErrDeviceInUse` (another app has it), `ErrExclusiveNotAllowed`
+(its settings forbid it), `ErrNoExclusiveFormat` (as a Bluetooth device)
+or, elsewhere than Windows, `ErrNoExclusive`. It plays shared again after
+`SetExclusive(false)`; as ever, it lets the device go five seconds after
+everything stopped.
 
 Where no output opens, as on a machine with no audio device, players still
 play on time, unheard, and `audio.Err` says why. Every function and method

@@ -1458,7 +1458,7 @@ func mixMask(src, dst byte, coverage uint32) byte {
 
 func (r *renderer) image(op *scene.Op) {
 	img := op.Image
-	if img == nil || img.W == 0 || img.H == 0 || op.Rect.Empty() || unflipped(op.Src).Empty() || img.Pixels() == nil {
+	if img == nil || img.W == 0 || img.H == 0 || op.Rect.Empty() || unflipped(op.Src).Empty() || !hasPixels(img) {
 		return
 	}
 	opacity := op.Opacity
@@ -1496,6 +1496,11 @@ func (r *renderer) image(op *scene.Op) {
 // sampleOp reads op's image at (u, v), where a pixel spans du by dv of
 // its pixels, as op samples, grays and tints it.
 func sampleOp(op *scene.Op, u, v, du, dv float32) [4]float32 {
+	if !hasPixels(op.Image) {
+		// Pixels an owner dropped once uploaded, and nothing to restore
+		// them from: nothing to draw, rather than reading past them.
+		return [4]float32{}
+	}
 	if op.Pixelated {
 		u, v = pixelated(u, du), pixelated(v, dv)
 	}
@@ -1516,6 +1521,13 @@ func sampleOp(op *scene.Op, u, v, du, dv float32) [4]float32 {
 
 // unflipped returns the rectangle a source rectangle covers, which has a
 // negative width or height along an axis it flips.
+// hasPixels reports whether img holds all its pixels for the CPU to read,
+// restoring them if an owner dropped them: an image the GPU renderers
+// uploaded may keep none, or an empty slice.
+func hasPixels(img *scene.Image) bool {
+	return img != nil && img.W > 0 && img.H > 0 && len(img.Pixels()) >= 4*img.W*img.H
+}
+
 func unflipped(r scene.Rect) scene.Rect {
 	if r.W < 0 {
 		r.X, r.W = r.X+r.W, -r.W

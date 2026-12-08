@@ -174,3 +174,30 @@ func TestEffectLayerClipsOverflow(t *testing.T) {
 		t.Errorf("beyond the margin %v, want white", p)
 	}
 }
+
+// TestEffectTurnedChildren: one inside an element with an effect, turned
+// on its own (rotated), draws where it lies, through the effect: its
+// transform mapped it in the window's space, and moved with the layout to
+// the layer's corner it drew off the layer, and showed nothing (desktop
+// lyrics standing up, words lying on their side in a column that slid).
+func TestEffectTurnedChildren(t *testing.T) {
+	for _, region := range []bool{true, false} {
+		img := coreNewTester(func(c *context) {
+			coreBox(c).Fill().Background(RGB(255, 255, 255)).Padding(40).Children(func() {
+				coreBox(c).Width(60).Height(120).Effect(imageEffect{region}).Children(func() {
+					// 40 by 20 lying, turned about its middle (70, 100)
+					// standing: 20 by 40, from x 60 to 80, y 80 to 120.
+					coreBox(c).Absolute().Left(10).Top(50).Width(40).Height(20).Background(RGB(255, 0, 0)).Rotate(90)
+				})
+			})
+		}, 200, 240).Image()
+		for _, pt := range [][2]int{{70, 82}, {70, 100}, {70, 118}, {62, 100}, {78, 100}} {
+			if p := img.RGBAAt(pt[0], pt[1]); p.R != 255 || p.G > 10 {
+				t.Errorf("region %v: at %v %v, want red", region, pt, p)
+			}
+		}
+		if p := img.RGBAAt(86, 100); p.G < 245 { // beside it, turned
+			t.Errorf("region %v: beside it %v, want white", region, p)
+		}
+	}
+}

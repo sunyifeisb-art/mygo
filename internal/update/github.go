@@ -123,6 +123,16 @@ func ResolvePrereleaseFeed(ctx context.Context, feed string, get Getter) (string
 	return "https://github.com/" + repo + "/releases/download/" + url.PathEscape(tag) + "/" + url.PathEscape(name), nil
 }
 
+// FeedOfTag returns the URL of the manifest that feed names as the release
+// tagged tag holds it, and false when feed is not one of GitHub releases.
+func FeedOfTag(feed, tag string) (string, bool) {
+	repo, _, name, ok := parseGitHubFeed(feed)
+	if !ok {
+		return "", false
+	}
+	return "https://github.com/" + repo + "/releases/download/" + url.PathEscape(tag) + "/" + url.PathEscape(name), true
+}
+
 // parseGitHubFeed returns the repository, the tag prefix and the manifest
 // name of a feed of GitHub releases, tagged or of the latest release.
 func parseGitHubFeed(feed string) (repo, prefix, name string, ok bool) {

@@ -29,6 +29,10 @@ type tooltips struct {
 	// dismissed is the element whose tip a press or Escape hid, until
 	// neither the pointer nor the focus is on it.
 	dismissed uint64
+	// posed is the element whose tip shows, since tipMotion brought it
+	// in: at once if warmShow.
+	posed    uint64
+	warmShow bool
 	// lastShown is when a tip last showed, or went.
 	lastShown time.Time
 }
@@ -77,11 +81,15 @@ func tooltipBase(c *context, anchor *node, fn func(tip *node)) (*node, bool) {
 	}
 	var tip *node
 	coreOverlay(c, func() {
+		// Keyed by its anchor: the tip of another element is another tip,
+		// which comes in as its own.
+		c.nextKey, c.keySet = tipKey{anchor.id}, true
 		tip = coreBox(c).Absolute().PassThrough().Role(RoleTooltip)
 		fn(tip)
 		if tip.attach == 0 {
 			tip.AttachTo(anchor, AnchorTop, AnchorBottom)
 		}
+		rt.tipMotion(tip, anchor.id)
 		if tip.OverlayShortcut(0, KeyEscape) {
 			rt.tips.dismissed = anchor.id
 		}
@@ -89,11 +97,58 @@ func tooltipBase(c *context, anchor *node, fn func(tip *node)) (*node, bool) {
 	return tip, rt.tips.byFocus
 }
 
+// tipKey is the key of the tip of the element of id.
+type tipKey struct{ id uint64 }
+
+// How a tip comes and goes: in quickly from a little smaller, as AppKit's
+// and SwiftUI's, and out more quickly still. A tip shown as the pointer goes
+// on from another, within tooltipWarm, shows at once, as they do.
+var (
+	tipIn  = Animation{Duration: 120 * time.Millisecond, Ease: EaseOut}
+	tipOut = Animation{Duration: 90 * time.Millisecond, Ease: EaseIn}
+)
+
+// tipMotion brings tip, the tip of the element of id, in as it first shows,
+// and has it fade as it goes.
+func (rt *engine) tipMotion(tip *node, id uint64) {
+	t := &rt.tips
+	first := t.posed != id
+	if first {
+		// It shows from this frame: at once if another tip just went.
+		d := t.hoverSince.Sub(t.lastShown)
+		t.warmShow = !t.byFocus && !t.lastShown.IsZero() && d >= 0 && d <= tooltipWarm
+	}
+	t.posed = id
+	tip.Transition(ElementTransition{Animation: &tipOut, Size: true, Exit: &Motion{}})
+	if t.warmShow {
+		return
+	}
+	if first {
+		tip.AnimatePose(Pose{Fade: 1, Scale: 0.96}, tipIn)
+		// A frame to build next, which sends it on its way: a pose at
+		// rest asks for none.
+		tip.Jump(tipKey{}, 0)
+		tip.AnimateTo(tipKey{}, 1, Animation{Duration: time.Millisecond})
+		return
+	}
+	tip.AnimatePose(Pose{}, tipIn)
+}
+
 // Tooltip shows s by the element when the pointer rests on it, or the
 // keyboard focus comes to it, as TooltipBase does: above the element,
 // centered, or below it where there is no room above. It describes the
 // element to assistive technology where Description does not.
 func (e *node) Tooltip(s string) *node {
+	return e.TooltipAt(s, e, AnchorTop, AnchorBottom)
+}
+
+// TooltipAt is Tooltip, whose tip goes elsewhere: its point self on the
+// point at of target's box, as AttachTo puts it, a little apart from it.
+// It keeps clear of what is above and below the element, as a field's
+// popup below a button inside the field:
+//
+//	b.TooltipAt("Scan", field, ui.AnchorEnd, ui.AnchorStart)
+func (e *node) TooltipAt(s string, target *node, at, self Anchor) *node {
 	if e.description == "" {
 		e.description = s
 	}
@@ -108,7 +163,22 @@ func (e *node) Tooltip(s string) *node {
 			Background(fill).TextColor(text).FontSize(t.FontSize - 1)
 		tip.Shadow(0, 2, 8, 0, RGBA(0, 0, 0, 0.2))
 		tip.Children(func() { coreText(c, s) })
-		tip.AttachTo(e, AnchorTop, AnchorBottom).Margin(0, 0, t.Space(1.5), 0)
+		gap := t.Space(1.5)
+		tip.AttachTo(target, at, self)
+		switch self {
+		case AnchorLeft:
+			tip.Margin(0, 0, 0, gap)
+		case AnchorRight:
+			tip.Margin(0, gap, 0, 0)
+		case AnchorStart:
+			tip.MarginStart(gap)
+		case AnchorEnd:
+			tip.MarginEnd(gap)
+		case AnchorTopLeft, AnchorTop, AnchorTopRight, AnchorTopStart, AnchorTopEnd:
+			tip.Margin(gap, 0, 0, 0)
+		default:
+			tip.Margin(0, 0, gap, 0)
+		}
 	})
 	return e
 }
@@ -162,6 +232,11 @@ func (rt *engine) showTooltip(c *context) uint64 {
 		focus = 0
 	}
 	t.shown, t.byFocus = 0, false
+	defer func() {
+		if t.shown == 0 {
+			t.posed = 0 // the next to show comes in
+		}
+	}()
 	switch {
 	case focus != 0 && (hover == 0 || !t.focusSince.Before(t.hoverSince)):
 		t.shown, t.byFocus = focus, true

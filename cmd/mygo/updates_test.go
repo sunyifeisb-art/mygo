@@ -399,12 +399,23 @@ func TestWriteDeltas(t *testing.T) {
 	if deltas, previous := versions(m); !slices.Equal(deltas, []string{"1.1.0", "1.0.0"}) || !slices.Equal(previous, []string{"1.1.0", "1.0.0"}) {
 		t.Errorf("3 deltas: from %v, previous %v", deltas, previous)
 	}
-	if d := m.Deltas[0]; d.URL != srv.URL+"/app-1.1.0-to-1.2.0-linux-amd64.delta" || d.Size > m.Size/4 {
+	if d := m.Deltas[0]; d.URL != srv.URL+"/app-1.2.0-linux-amd64-from-1.1.0.delta" || d.Size > m.Size/4 {
 		t.Errorf("delta %+v, archive of %d bytes", d, m.Size)
 	}
 	m, _ = build(1)
 	if deltas, previous := versions(m); !slices.Equal(deltas, []string{"1.1.0"}) || previous != nil {
 		t.Errorf("1 delta: from %v, previous %v", deltas, previous)
+	}
+	// Another channel's newest version gets one too, whose versions before
+	// don't, and isn't gone on from; one that isn't there is passed over.
+	release := update.Manifest{Version: "1.0.0", URL: published.Previous[0].URL, Size: published.Previous[0].Size, Signature: published.Previous[0].Signature,
+		Previous: []update.Archive{{Version: "0.8.0", URL: "x", Size: 1, Signature: "x"}}}
+	data, _ = json.Marshal(release)
+	os.WriteFile(filepath.Join(serve, "release-linux-amd64.json"), data, 0o644)
+	t.Setenv("MYGO_UPDATER_DELTA_FEEDS", srv.URL+"/update-{target}.json "+srv.URL+"/none-{target}.json "+srv.URL+"/release-{target}.json")
+	m, _ = build(1)
+	if deltas, previous := versions(m); !slices.Equal(deltas, []string{"1.1.0", "1.0.0"}) || previous != nil {
+		t.Errorf("two channels: from %v, previous %v", deltas, previous)
 	}
 	if m, requests := build(0); m.Deltas != nil || m.Previous != nil || requests != nil {
 		t.Errorf("no deltas: %+v, requested %v", m, requests)
@@ -424,7 +435,7 @@ func TestPublishGitHub(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var artifacts []string
-	for _, name := range []string{"app-1.2.0.dmg", "app-1.2.0-darwin-arm64.tar.gz", "app-1.1.0-to-1.2.0-darwin-arm64.delta", "update-darwin-arm64.json", "app-setup-1.2.0.exe", "App.exe"} {
+	for _, name := range []string{"app-1.2.0.dmg", "app-1.2.0-darwin-arm64.tar.gz", "app-1.2.0-darwin-arm64-from-1.1.0.delta", "update-darwin-arm64.json", "app-setup-1.2.0.exe", "App.exe"} {
 		p := filepath.Join(dist, name)
 		os.WriteFile(p, nil, 0o644)
 		artifacts = append(artifacts, p)

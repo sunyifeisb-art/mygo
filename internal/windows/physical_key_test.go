@@ -66,3 +66,29 @@ func TestKeyAndPosition(t *testing.T) {
 		})
 	}
 }
+
+// The keypad's keys type what the keys over the letters do, and say they
+// are the keypad's, so that a global shortcut can be set on them (Cloudy
+// #93: the keypad's 1 was recorded as 1, which it never pressed).
+func TestKeypadKeys(t *testing.T) {
+	for _, tc := range []struct {
+		vk     uintptr
+		key    platform.Key
+		keypad bool
+	}{
+		{'1', platform.Key1, false},
+		{0x61, platform.Key1, true},
+		{0x60, platform.Key0, true},
+		{0x69, platform.Key9, true},
+		{0x6B, platform.KeyEqual, true},
+		{0x6D, platform.KeyMinus, true},
+		{0x6E, platform.KeyPeriod, true},
+		{0x6F, platform.KeySlash, true},
+		{0xBB, platform.KeyEqual, false},
+		{0x24, platform.KeyHome, false}, // the keypad's 7 with NumLock off
+	} {
+		if k := vkKey(tc.vk); k != tc.key || keypadVK(tc.vk) != tc.keypad {
+			t.Errorf("vk=%#x: (%v, %v), want (%v, %v)", tc.vk, k, keypadVK(tc.vk), tc.key, tc.keypad)
+		}
+	}
+}

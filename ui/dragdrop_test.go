@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -145,6 +146,97 @@ func TestListReorder(t *testing.T) {
 	tt.settle()
 	if len(moves) != 3 || !slices.Equal(moves[2], []int{5, 0}) {
 		t.Errorf("moves %v, items %q", moves, items)
+	}
+}
+
+// A fixed row is not dragged, and rows dropped over or under it go to the
+// first or the last of the others.
+func TestListReorderFixed(t *testing.T) {
+	items := []string{"title", "a", "b", "c", "note"}
+	var moves [][]int
+	s := ListState{
+		Key:     func(i int) any { return items[i] },
+		Fixed:   func(i int) bool { return i == 0 || i == len(items)-1 },
+		Reorder: func(rows []int, to int) { moves = append(moves, append(slices.Clone(rows), to)) },
+	}
+	tt := coreNewTester(func(c *context) {
+		coreList(c, &s, len(items), func(i int) {
+			coreText(c, items[i]).Padding(8)
+		}).Grow(1)
+	}, 300, 400)
+	title, _ := tt.Find("title")
+	b, _ := tt.Find("b")
+	note, _ := tt.Find("note")
+	drag(tt, title.X, title.Y+title.H/2, b.X, b.Y+b.H)
+	if len(moves) != 0 {
+		t.Fatalf("the title moved: %v", moves)
+	}
+	drag(tt, b.X, b.Y+b.H/2, title.X, title.Y+2)
+	drag(tt, b.X, b.Y+b.H/2, note.X, note.Y+note.H-2)
+	if len(moves) != 2 || !slices.Equal(moves[0], []int{2, 1}) || !slices.Equal(moves[1], []int{2, 4}) {
+		t.Errorf("moves %v", moves)
+	}
+}
+
+// A list whose app shows the drag tells it where it is, keeps it wherever
+// the pointer goes, scrolls on past its edge with the row dragged out of
+// view, and drops outside it.
+func TestListLift(t *testing.T) {
+	var moves [][]int
+	s := ListState{Lift: true, Reorder: func(rows []int, to int) { moves = append(moves, append(slices.Clone(rows), to)) }}
+	tt := coreNewTester(func(c *context) {
+		coreList(c, &s, 200, func(i int) {
+			coreText(c, fmt.Sprint("row ", i)).Padding(8)
+		}).Height(300)
+		coreBox(c).Height(100)
+	}, 300, 400)
+	row, _ := tt.Find("row 1")
+	tt.Press(row.X+10, row.Y+6)
+	tt.Move(row.X+10, row.Y+60)
+	tt.settle()
+	d, ok := s.Drag()
+	if !ok || d.Row != 1 || d.Y != row.Y+60 || d.GrabY <= 0 {
+		t.Fatalf("dragging %+v %v", d, ok)
+	}
+	tt.Move(row.X+10, 390)
+	for range 60 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if first, _ := s.Visible(); first <= 1 {
+		t.Fatal("did not scroll past its edge")
+	}
+	if _, ok := s.Drag(); !ok {
+		t.Fatal("the drag ended as its row left")
+	}
+	tt.Release(row.X+10, 390)
+	tt.settle()
+	if _, ok := s.Drag(); ok || len(moves) != 1 || moves[0][0] != 1 || moves[0][1] < 20 {
+		t.Errorf("moves %v", moves)
+	}
+}
+
+// A list whose edges are under bars scrolls where they begin.
+func TestDragScrollsAtTheInsets(t *testing.T) {
+	var s ListState
+	s.Reorder = func([]int, int) {}
+	tt := coreNewTester(func(c *context) {
+		coreList(c, &s, 100, func(i int) {
+			coreText(c, fmt.Sprint("row ", i)).Padding(8)
+		}).Grow(1).ScrollbarInsets(60, 0, 100, 0)
+	}, 300, 400)
+	row, _ := tt.Find("row 3")
+	tt.Press(row.X, row.Y+row.H/2)
+	tt.Move(row.X, 200)
+	tt.settle()
+	if _, ok := tt.Find("row 0"); !ok {
+		t.Fatal("scrolled away from the edges")
+	}
+	tt.Move(row.X, 290)
+	for range 30 {
+		tt.Frame()
+	}
+	if r, ok := tt.Find("row 0"); ok && r.Y >= 0 {
+		t.Error("did not scroll over the bottom bar")
 	}
 }
 

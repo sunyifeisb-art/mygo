@@ -594,8 +594,9 @@ func TestSetLatencyReopens(t *testing.T) {
 		t.Errorf("opened %v ahead, want 40ms", got)
 	}
 	SetLatency(LatencyPlayback)
-	if got := wait.For(t, "the output to open again", opened); got != 250*time.Millisecond {
-		t.Errorf("opened again %v ahead, want 250ms", got)
+	// 100 ms on Windows, 250 elsewhere (#38).
+	if got := wait.For(t, "the output to open again", opened); got != playbackAhead {
+		t.Errorf("opened again %v ahead, want %v", got, playbackAhead)
 	}
 }
 

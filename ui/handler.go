@@ -67,8 +67,12 @@ type InputEvent struct {
 	// layout types: the S key is KeyS on a Cyrillic layout too, where Key
 	// is KeyUnknown. KeyUnknown where the platform does not report it.
 	PhysicalKey Key
-	Mods        Modifiers
-	Repeat      bool
+	// Keypad marks a key of the numeric keypad, which Key names as the
+	// key it types elsewhere: Key1 for the keypad's 1 (InputKeyDown,
+	// InputKeyUp).
+	Keypad bool
+	Mods   Modifiers
+	Repeat bool
 	// Text of InputText, InputCompose and InputCommand, and Caret the
 	// rune of an InputCompose's caret.
 	Text  string

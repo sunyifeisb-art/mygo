@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"time"
+
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/transfer"
 )
@@ -107,8 +109,20 @@ func coreDragOver[T any](e *node) (T, bool) {
 	return v, ok
 }
 
+// dragKeeper returns the element a drag of value keeps to wherever the
+// pointer goes, or 0.
+func dragKeeper(value any) uint64 {
+	if k, ok := value.(interface{ dragKeeper() uint64 }); ok {
+		return k.dragKeeper()
+	}
+	return 0
+}
+
 // valueTarget returns the innermost element at (x, y) taking value.
 func (rt *engine) valueTarget(x, y float32, value any) uint64 {
+	if id := dragKeeper(value); id != 0 {
+		return id
+	}
 	for _, id := range rt.hitChain(x, y) {
 		if s := rt.states[id]; s != nil && s.flags&flagValueDrop != 0 && s.flags&flagDisabled == 0 && s.accepts != nil && s.accepts(value) {
 			return id
@@ -275,19 +289,37 @@ func (rt *engine) dragScroll() {
 		return
 	}
 	const edge = 32
-	for _, id := range rt.hitChain(rt.pointerX, rt.pointerY) {
+	frames := float32(1)
+	chain := rt.hitChain(rt.pointerX, rt.pointerY)
+	if d != nil && rt.incoming == nil {
+		if id := dragKeeper(d.value); id != 0 {
+			chain = []uint64{id}
+			// As far in a second however many frames there are in it.
+			now := rt.now()
+			frames = float32(min(now.Sub(rt.dragScrolled), time.Second/30).Seconds() * 60)
+			rt.dragScrolled = now
+		}
+	}
+	for _, id := range chain {
 		s := rt.states[id]
 		if s == nil || s.flags&flagScrollY == 0 {
 			continue
 		}
 		var dy float32
 		_, y := s.local(rt.pointerX, rt.pointerY)
-		switch top, bottom := y, s.h-y; {
+		// From the edges of what shows: bars over the container's own, as
+		// its scroll bars know, leave the pointer no way there.
+		switch top, bottom := y-s.barInset[0], s.h-s.barInset[2]-y; {
 		case top < edge:
-			dy = -(edge - top) / 2
+			dy = -min(edge-top, edge) / 2
 		case bottom < edge:
-			dy = (edge - bottom) / 2
+			dy = min(edge-bottom, edge) / 2
 		}
+		if dy != 0 && frames == 0 {
+			rt.animating = true
+			return
+		}
+		dy *= frames
 		if dy != 0 && scrollBy(s, 0, dy) {
 			rt.animating = true
 			// The element under the pointer changes as the content moves.
@@ -303,7 +335,7 @@ func (rt *engine) dragScroll() {
 // pointer, above the rest.
 func (rt *engine) paintDrag(p *Painter, w, h float32) {
 	d := rt.drag
-	if d == nil || d.canceled || d.native || d.elem == nil || d.elem.c == nil {
+	if d == nil || d.canceled || d.native || d.elem == nil || d.elem.c == nil || dragKeeper(d.value) != 0 {
 		return
 	}
 	e := d.elem

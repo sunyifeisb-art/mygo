@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/update"
-	"github.com/egoist/mygo/netproxy"
 )
 
 // Set by `mygo build` with -ldflags -X when mygo.config.ts configures updates:
@@ -55,45 +54,12 @@ type UpdaterModule struct{}
 // Updater installs new versions of the app.
 var Updater = &UpdaterModule{}
 
-// prereleases is set while Check offers prereleases (SetPrereleases).
-var prereleases atomic.Bool
-
-// updateSource is the source of SetSource, nil for the feed of
-// mygo.config.ts.
-var updateSource atomic.Pointer[UpdateSource]
-
-// UpdateSource is where Updater gets updates from instead of the feed that
-// mygo.config.ts configures (SetSource): an update service the app already
-// has, an endpoint that needs the user's credentials, or a channel the app
-// chooses while it runs. It serves what `mygo build` publishes, from
-// wherever the app keeps it, and Updater checks it as it checks the feed's:
-// the archive and deltas must be signed with the key of updates.publicKey
-// that the app was built with, or they are not installed.
-type UpdateSource interface {
-	// Manifest returns the manifest of the running platform: the JSON that
-	// `mygo build` writes as update-<target>.json, such as
-	// update-darwin-arm64.json, of at most 1 MiB.
-	// prereleases reports whether the app offers them (SetPrereleases).
-	Manifest(ctx context.Context, prereleases bool) (io.ReadCloser, error)
-	// Open returns the file at url, which the manifest names: the archive
-	// of the update or one of its deltas. The URL is the manifest's, so it
-	// may be anything the source understands, such as an id of its own.
-	Open(ctx context.Context, url string) (io.ReadCloser, error)
-}
-
-// SetSource makes Check read the manifest from s, and Install download the
-// files it names through s, instead of from the feed of mygo.config.ts; nil
-// restores the feed. Updates are still enabled only in builds with updates
-// in mygo.config.ts (Enabled), which give the key that updates are checked
-// with. An Update that Check returned keeps downloading from the source it
-// came from. It may be called from any goroutine.
-func (u *UpdaterModule) SetSource(s UpdateSource) {
-	if s == nil {
-		updateSource.Store(nil)
-		return
-	}
-	updateSource.Store(&s)
-}
+// prereleases is set while Check offers prereleases (SetPrereleases), from
+// the release prereleaseTag names (SetPrereleaseTag).
+var (
+	prereleases   atomic.Bool
+	prereleaseTag atomic.Pointer[string]
+)
 
 // ErrUpdatesDisabled is returned by Check for builds without updates:
 // development builds, and builds of apps without updates in mygo.config.ts.
@@ -106,11 +72,12 @@ type Update struct {
 	Notes   string
 	// Date is when the update was built.
 	Date time.Time
+	// Older reports that Version comes before the running one: only
+	// CheckAny finds such an update.
+	Older bool
 
 	manifest update.Manifest
 	key      string
-	// source is where the manifest came from, which serves its files.
-	source UpdateSource
 	// current is the version that Check compared with, which delta updates
 	// update.
 	current string
@@ -135,18 +102,32 @@ func (u *UpdaterModule) Enabled() bool {
 	return true
 }
 
-// Check asks the update feed, or the source of SetSource, for a version
-// newer than the running one and returns it, or nil when the app is up to
-// date.
+// Check asks the update feed for a version newer than the running one and
+// returns it, or nil when the app is up to date.
 func (u *UpdaterModule) Check(ctx context.Context) (*Update, error) {
 	if !u.Enabled() {
 		return nil, ErrUpdatesDisabled
 	}
-	var src UpdateSource = feedSource(packageUpdateFeed)
-	if s := updateSource.Load(); s != nil {
-		src = *s
+	return checkUpdate(ctx, packageUpdateFeed, packageUpdateKey, App.Version(), checkOptions{pre: prereleases.Load(), tag: prereleaseFrom()})
+}
+
+// CheckAny is Check that also returns a version older than the running
+// one, its Older set, and nil only when it is the one running: for the
+// users who leave the prereleases and go back to the release. The app
+// asks them first.
+func (u *UpdaterModule) CheckAny(ctx context.Context) (*Update, error) {
+	if !u.Enabled() {
+		return nil, ErrUpdatesDisabled
 	}
-	return checkUpdate(ctx, src, packageUpdateKey, App.Version(), prereleases.Load())
+	return checkUpdate(ctx, packageUpdateFeed, packageUpdateKey, App.Version(), checkOptions{pre: prereleases.Load(), tag: prereleaseFrom(), older: true})
+}
+
+// checkOptions are what a check offers: prereleases, from the release
+// tagged tag when it is not empty, and versions older than the running one.
+type checkOptions struct {
+	pre   bool
+	tag   string
+	older bool
 }
 
 // SetPrereleases makes Check offer prereleases too, such as 1.3.0-beta.1,
@@ -164,45 +145,103 @@ func (u *UpdaterModule) SetPrereleases(on bool) { prereleases.Store(on) }
 // Prereleases reports whether Check offers prereleases (SetPrereleases).
 func (u *UpdaterModule) Prereleases() bool { return prereleases.Load() }
 
-// feedSource is the update feed that mygo.config.ts configures, the URL of
-// a manifest or a feed that update.ResolveFeed resolves.
-type feedSource string
+// SetPrereleaseTag has Check, with prereleases on and updates on GitHub,
+// take the newest prerelease from the manifests that the release tagged
+// tag holds, each prerelease's put over those before, rather than from a
+// list of the releases: the manifest is a small file that mirrors
+// (SetMirrors) carry, where many refuse the GitHub API, and GitHub limits
+// how often a network may ask it. Check takes the latest release instead
+// when that is newer, or when tag holds no manifest. The empty tag, the
+// default, lists the releases.
+func (u *UpdaterModule) SetPrereleaseTag(tag string) { prereleaseTag.Store(&tag) }
 
-func (f feedSource) Manifest(ctx context.Context, pre bool) (io.ReadCloser, error) {
-	resolve := update.ResolveFeed
-	if pre {
-		resolve = update.ResolvePrereleaseFeed
+func prereleaseFrom() string {
+	if p := prereleaseTag.Load(); p != nil {
+		return *p
 	}
-	feed, err := resolve(ctx, string(f), httpGet)
-	if err != nil {
-		return nil, err
-	}
-	return httpGet(ctx, feed)
+	return ""
 }
 
-func (f feedSource) Open(ctx context.Context, url string) (io.ReadCloser, error) {
-	return httpGet(ctx, url)
-}
-
-func checkUpdate(ctx context.Context, src UpdateSource, key, current string, pre bool) (*Update, error) {
-	body, err := src.Manifest(ctx, pre)
+func checkUpdate(ctx context.Context, feed, key, current string, opts checkOptions) (*Update, error) {
+	m, err := findManifest(ctx, feed, opts)
 	if err != nil {
 		return nil, fmt.Errorf("mygo: checking for updates: %w", err)
 	}
-	defer body.Close()
-	var m update.Manifest
-	if err := json.UnmarshalRead(io.LimitReader(body, update.MaxManifestSize), &m); err != nil {
-		return nil, fmt.Errorf("mygo: checking for updates: %w", err)
-	}
-	if m.Version == "" || m.URL == "" || m.Signature == "" {
-		return nil, errors.New("mygo: checking for updates: incomplete manifest")
-	}
-	if update.Compare(m.Version, current) <= 0 {
+	newer := update.Compare(m.Version, current)
+	if newer == 0 || newer < 0 && !opts.older {
 		return nil, nil
 	}
-	up := &Update{Version: m.Version, Notes: m.Notes, manifest: m, key: key, current: current, source: src}
+	up := &Update{Version: m.Version, Notes: m.Notes, Older: newer < 0, manifest: m, key: key, current: current}
 	up.Date, _ = time.Parse(time.RFC3339, m.Date)
 	return up, nil
+}
+
+// findManifest returns the manifest of the version that feed offers.
+func findManifest(ctx context.Context, feed string, opts checkOptions) (update.Manifest, error) {
+	if opts.pre && opts.tag != "" {
+		if tagged, ok := update.FeedOfTag(feed, opts.tag); ok {
+			return newestManifest(ctx, feed, tagged)
+		}
+	}
+	resolve := update.ResolveFeed
+	if opts.pre {
+		resolve = update.ResolvePrereleaseFeed
+	}
+	feed, err := resolve(ctx, feed, httpGet)
+	if err != nil {
+		return update.Manifest{}, err
+	}
+	return getManifest(ctx, feed)
+}
+
+// newestManifest returns the newer of the manifests of feed, the releases',
+// and pre, the prereleases', which may not be there. Both are asked at
+// once, as a check waits on slow networks.
+func newestManifest(ctx context.Context, feed, pre string) (update.Manifest, error) {
+	type answer struct {
+		m   update.Manifest
+		err error
+	}
+	prerelease := make(chan answer, 1)
+	go func() {
+		m, err := getManifest(ctx, pre)
+		prerelease <- answer{m, err}
+	}()
+	var release answer
+	if feed, err := update.ResolveFeed(ctx, feed, httpGet); err != nil {
+		release.err = err
+	} else {
+		release.m, release.err = getManifest(ctx, feed)
+	}
+	p := <-prerelease
+	var status *statusError
+	none := errors.As(p.err, &status) && status.code == http.StatusNotFound
+	switch {
+	case p.err != nil && !none:
+		return update.Manifest{}, p.err
+	case release.err != nil:
+		return update.Manifest{}, release.err
+	case none || update.Compare(release.m.Version, p.m.Version) >= 0:
+		return release.m, nil
+	}
+	return p.m, nil
+}
+
+// getManifest fetches the manifest at url.
+func getManifest(ctx context.Context, url string) (update.Manifest, error) {
+	var m update.Manifest
+	body, err := httpGet(ctx, url)
+	if err != nil {
+		return m, err
+	}
+	defer body.Close()
+	if err := json.UnmarshalRead(io.LimitReader(body, update.MaxManifestSize), &m); err != nil {
+		return m, err
+	}
+	if m.Version == "" || m.URL == "" || m.Signature == "" {
+		return m, errors.New("incomplete manifest")
+	}
+	return m, nil
 }
 
 // Install downloads the update, checks that it is signed with the app's
@@ -221,11 +260,7 @@ func (up *Update) Install(ctx context.Context, progress func(downloaded, total i
 	if err != nil {
 		return err
 	}
-	get := httpGet
-	if up.source != nil {
-		get = up.source.Open
-	}
-	if err := installUpdate(ctx, get, up.manifest, up.key, up.current, target, progress); err != nil {
+	if err := installUpdate(ctx, up.manifest, up.key, up.current, target, progress); err != nil {
 		return fmt.Errorf("mygo: installing the update: %w", err)
 	}
 	if runtime.GOOS == "linux" {
@@ -259,8 +294,8 @@ func installTarget() (string, error) {
 
 // installUpdate installs the version of m in place of target, the app of
 // version current: from its delta for current when there is one, else, or
-// when the delta fails, from its archive, both downloaded with get.
-func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, key, current, target string, progress func(downloaded, total int64)) error {
+// when the delta fails, from its archive.
+func installUpdate(ctx context.Context, m update.Manifest, key, current, target string, progress func(downloaded, total int64)) error {
 	pub, err := update.ParsePublicKey(key)
 	if err != nil {
 		return err
@@ -287,7 +322,7 @@ func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, ke
 	}
 
 	if d := m.Delta(current); d != nil {
-		err := applyDelta(ctx, get, *d, pub, m.Version, target, work, unpacked, progress)
+		err := applyDelta(ctx, *d, pub, m.Version, target, work, unpacked, progress)
 		if err == nil {
 			return swap(unpacked, target)
 		}
@@ -304,7 +339,7 @@ func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, ke
 		return fmt.Errorf("invalid size %d", m.Size)
 	}
 	archive := filepath.Join(work, "update.tar.gz")
-	if err := download(ctx, get, m.URL, m.Size, m.Signature, pub, archive, progress); err != nil {
+	if err := download(ctx, m.URL, m.Size, m.Signature, pub, archive, progress); err != nil {
 		return err
 	}
 	f, err := os.Open(archive)
@@ -322,12 +357,12 @@ func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, ke
 // applyDelta downloads the delta d into work and makes the new version of
 // the app at target from it, in dir: its bundle on macOS, in dir too, as
 // the bundle of an archive is.
-func applyDelta(ctx context.Context, get update.Getter, d update.Delta, pub ed25519.PublicKey, version, target, work, dir string, progress func(downloaded, total int64)) error {
+func applyDelta(ctx context.Context, d update.Delta, pub ed25519.PublicKey, version, target, work, dir string, progress func(downloaded, total int64)) error {
 	if d.Size <= 0 || d.Size > update.MaxArchiveSize {
 		return fmt.Errorf("invalid size %d", d.Size)
 	}
 	path := filepath.Join(work, "update.delta")
-	if err := download(ctx, get, d.URL, d.Size, d.Signature, pub, path, progress); err != nil {
+	if err := download(ctx, d.URL, d.Size, d.Signature, pub, path, progress); err != nil {
 		return err
 	}
 	f, err := os.Open(path)
@@ -344,10 +379,10 @@ func applyDelta(ctx context.Context, get update.Getter, d update.Delta, pub ed25
 	return update.ApplyDelta(f, d.Size, d.From, version, target, dir)
 }
 
-// download fetches url with get into the file path and checks its size and
+// download fetches url into the file path and checks its size and
 // signature.
-func download(ctx context.Context, get update.Getter, url string, size int64, signature string, pub ed25519.PublicKey, path string, progress func(downloaded, total int64)) error {
-	body, err := get(ctx, url)
+func download(ctx context.Context, url string, size int64, signature string, pub ed25519.PublicKey, path string, progress func(downloaded, total int64)) error {
+	body, err := httpGet(ctx, url)
 	if err != nil {
 		return err
 	}
@@ -536,8 +571,93 @@ func cleanUpdateLeftovers() {
 }
 
 // httpGet fetches a URL over HTTPS (or plain HTTP from the loopback
-// interface, for tests), through the system's proxy (package netproxy).
+// interface, for tests).
+//
+// A URL on GitHub it cannot reach, as from networks that block it, it
+// fetches through each of the mirrors set (SetMirrors) in turn: what it
+// fetches is checked against the app's key all the same, so a mirror only
+// carries the bytes, and need not be trusted.
 func httpGet(ctx context.Context, rawURL string) (io.ReadCloser, error) {
+	if mirrorsOnly.Load() && onGitHub(rawURL) && len(mirrorList()) > 0 {
+		// The listener chose a mirror: GitHub is not asked at all.
+		var err error
+		for _, prefix := range mirrorList() {
+			var b io.ReadCloser
+			if b, err = httpGetOnce(ctx, prefix+rawURL); err == nil || ctx.Err() != nil {
+				return b, err
+			}
+		}
+		return nil, err
+	}
+	body, err := httpGetOnce(ctx, rawURL)
+	if err == nil || ctx.Err() != nil || !onGitHub(rawURL) {
+		return body, err
+	}
+	for _, prefix := range mirrorList() {
+		if b, merr := httpGetOnce(ctx, prefix+rawURL); merr == nil {
+			return b, nil
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, err
+}
+
+// mirrors are the prefixes a GitHub URL is fetched through when GitHub
+// cannot be reached.
+var mirrors atomic.Pointer[[]string]
+
+// SetMirrors has updates fetched through each of prefixes in turn, as
+// "https://mirror.example/" + the GitHub URL, when GitHub cannot be
+// reached, after a few seconds of trying. The updates are verified with
+// the app's key whatever they came through.
+func (u *UpdaterModule) SetMirrors(prefixes ...string) {
+	p := append([]string(nil), prefixes...)
+	mirrors.Store(&p)
+}
+
+// mirrorsOnly has a GitHub URL fetched through the mirrors alone, never
+// from GitHub itself.
+var mirrorsOnly atomic.Bool
+
+// SetMirrorsOnly has updates fetched only through the mirrors set, without
+// trying GitHub first, as for a listener who chose one: on networks that
+// cannot reach GitHub this saves the seconds each request waits on it.
+// With no mirror set, GitHub is asked all the same.
+func (u *UpdaterModule) SetMirrorsOnly(only bool) {
+	mirrorsOnly.Store(only)
+}
+
+func mirrorList() []string {
+	if p := mirrors.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+// onGitHub reports whether rawURL is one of GitHub's, as a release's.
+func onGitHub(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	h := u.Hostname()
+	return h == "github.com" || h == "api.github.com" || strings.HasSuffix(h, ".githubusercontent.com")
+}
+
+// updateClient gives up on a server that does not answer within seconds,
+// so that a mirror is tried while the listener still waits, and waits as
+// long as it takes for the bytes once they come.
+var updateClient = &http.Client{Transport: &http.Transport{
+	Proxy:                 http.ProxyFromEnvironment,
+	DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+	TLSHandshakeTimeout:   10 * time.Second,
+	ResponseHeaderTimeout: 15 * time.Second,
+	ForceAttemptHTTP2:     true,
+}}
+
+func httpGetOnce(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, err
@@ -553,16 +673,24 @@ func httpGet(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 	// answers 400 to a User-Agent with bytes outside ASCII, as 云音乐, for
 	// every file its CDN has not cached yet.
 	req.Header.Set("User-Agent", "mygo-updater")
-	resp, err := (&http.Client{Transport: netproxy.Transport()}).Do(req)
+	resp, err := updateClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("GET %s: %s", rawURL, resp.Status)
+		return nil, &statusError{url: rawURL, status: resp.Status, code: resp.StatusCode}
 	}
 	return resp.Body, nil
 }
+
+// statusError is an answer other than 200 OK.
+type statusError struct {
+	url, status string
+	code        int
+}
+
+func (e *statusError) Error() string { return "GET " + e.url + ": " + e.status }
 
 func isLoopback(host string) bool {
 	if host == "localhost" {

@@ -18,6 +18,7 @@ import (
 	"image"
 	"math"
 	"os"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -370,6 +371,12 @@ type Renderer struct {
 	blurred  []texture
 	used     int
 	blurTmp  [2]texture
+	// trimAt and trimFrame are when trimScratch last looked, and the frame
+	// then; backNeed and blurNeed the largest backdrop and blur passes
+	// frames needed since.
+	trimAt             time.Time
+	trimFrame          uint64
+	backNeed, blurNeed image.Point
 
 	b gpu.Builder
 
@@ -962,6 +969,7 @@ func (r *Renderer) Render(s *scene.Scene) error {
 	if err != nil {
 		return err
 	}
+	r.trimScratch()
 	if !drawn {
 		r.waitRefresh()
 		return nil
@@ -1486,6 +1494,8 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
 	}
 	out := &r.blurred[r.used]
 	r.used++
+	out.lastFrame, r.blurTmp[0].lastFrame, r.blurTmp[1].lastFrame = r.frame, r.frame, r.frame
+	r.blurNeed = image.Pt(max(r.blurNeed.X, w), max(r.blurNeed.Y, h))
 	if out.tex == 0 || out.w != w || out.h != h {
 		if r.newTarget(out, w, h, true) != nil {
 			return 0
@@ -1559,6 +1569,10 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 	aw, ah := 0, 0
 	for _, bk := range b.Backdrops {
 		aw, ah = max(aw, bk.Area.Dx()), max(ah, bk.Area.Dy())
+	}
+	if len(b.Backdrops) > 0 {
+		r.grab.lastFrame, r.backdrop[0].lastFrame, r.backdrop[1].lastFrame = r.frame, r.frame, r.frame
+		r.backNeed = image.Pt(max(r.backNeed.X, w, aw), max(r.backNeed.Y, h, ah))
 	}
 	// Somewhat larger, so that a pane growing does not make them again
 	// every frame.
@@ -1792,11 +1806,144 @@ func (r *Renderer) show(sync uintptr) error {
 	// window made hidden, may not be what the window shows once it does:
 	// the next frame draws whole.
 	r.held = r.ctx1 != 0 && uint32(hr) != dxgiStatusOccluded
+	r.trimImages(imageCacheLimit)
 	if r.frame%120 == 0 {
 		r.sweep()
 		r.cost.readPeriod()
 	}
 	return nil
+}
+
+// imageCacheLimit bounds retained RGBA textures, apart from those needed
+// by the current frame. Live images must survive until drawing completes.
+const imageCacheLimit = 32 << 20
+
+// trimImages drops the least recently drawn images until they fit. An idle
+// window passes zero so unused covers go even when no more frames arrive.
+func (r *Renderer) trimImages(limit int) {
+	var total int
+	for _, t := range r.images {
+		total += t.w * t.h * 4
+	}
+	if total <= limit {
+		return
+	}
+	type entry struct {
+		id uint64
+		t  *texture
+	}
+	var old []entry
+	for id, t := range r.images {
+		if t.lastFrame != r.frame {
+			old = append(old, entry{id, t})
+		}
+	}
+	slices.SortFunc(old, func(a, b entry) int {
+		if a.t.lastFrame < b.t.lastFrame {
+			return -1
+		}
+		if a.t.lastFrame > b.t.lastFrame {
+			return 1
+		}
+		return 0
+	})
+	for _, e := range old {
+		if total <= limit {
+			break
+		}
+		total -= e.t.w * e.t.h * 4
+		free(&e.t.srv)
+		free(&e.t.tex)
+		delete(r.images, e.id)
+	}
+}
+
+// Idle releases textures left by earlier frames without waiting for more
+// frames. The swap chain keeps the displayed pixels; scratch targets and
+// atlas copies can be made again when the window next draws.
+func (r *Renderer) Idle() {
+	r.trimImages(0)
+	if r.pending {
+		return
+	}
+	if r.ctx != 0 {
+		// Bound views own references too. Invalidate partial drawing so the
+		// next frame restores the state cleared here and draws in full.
+		call(r.ctx, ctxClearState)
+		call(r.ctx, ctxFlush)
+	}
+	r.held = false
+	r.b.Idle()
+	r.sweep()
+	for id, t := range r.canvases {
+		if t.lastFrame != r.frame {
+			freeCanvas(t)
+			delete(r.canvases, id)
+		} else {
+			t.b.Idle()
+		}
+	}
+	for _, t := range []*texture{&r.mask, &r.color, &r.grab, &r.backdrop[0], &r.backdrop[1], &r.blurTmp[0], &r.blurTmp[1]} {
+		free(&t.rtv)
+		free(&t.srv)
+		free(&t.tex)
+		*t = texture{}
+	}
+	for i := range r.blurred {
+		t := &r.blurred[i]
+		free(&t.rtv)
+		free(&t.srv)
+		free(&t.tex)
+	}
+	r.blurred = nil
+}
+
+// scratchIdle is how long the scratch targets of backdrops and blurs go
+// unused, or larger than needed, before trimScratch lets them go.
+const scratchIdle = 3 * time.Second
+
+// trimScratch frees the scratch targets no frame used since it last
+// looked, scratchIdle or more ago, and those much larger than frames
+// needed since: a window that keeps drawing, as one whose progress moves
+// every second does, never comes to Idle, and would keep those a view
+// once shown (a blurred page, a wide glass) made, window-sized, for good.
+// They are made again, as large as needed, when a frame next uses them.
+func (r *Renderer) trimScratch() {
+	now := time.Now()
+	if now.Sub(r.trimAt) < scratchIdle {
+		return
+	}
+	since, back, blur := r.trimFrame, r.backNeed, r.blurNeed
+	r.trimAt, r.trimFrame, r.backNeed, r.blurNeed = now, r.frame, image.Point{}, image.Point{}
+	if since == 0 {
+		return
+	}
+	drop := func(t *texture, need image.Point) {
+		// Grown by a quarter when made: twice the area needed is too large.
+		if t.tex != 0 && (t.lastFrame < since || t.w*t.h > 2*need.X*need.Y) {
+			free(&t.rtv)
+			free(&t.srv)
+			free(&t.tex)
+			*t = texture{}
+		}
+	}
+	drop(&r.grab, back)
+	drop(&r.backdrop[0], back)
+	drop(&r.backdrop[1], back)
+	drop(&r.blurTmp[0], blur)
+	drop(&r.blurTmp[1], blur)
+	n := len(r.blurred)
+	for n > 0 && r.blurred[n-1].lastFrame < since {
+		t := &r.blurred[n-1]
+		free(&t.rtv)
+		free(&t.srv)
+		free(&t.tex)
+		n--
+	}
+	clear(r.blurred[n:])
+	r.blurred = r.blurred[:n]
+	// And the canvases the app let go of since, which wait for a sweep.
+	r.sweep()
 }
 
 // FrameInfo describes the last frame for MYGO_FRAME_STATS.
