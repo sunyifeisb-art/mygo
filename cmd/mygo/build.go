@@ -21,6 +21,7 @@ type buildOptions struct {
 	pkg           string            // directory of the main package
 	work          string            // for generated files
 	overlay       map[string]string // go build -overlay entries (the frontend)
+	iosUnsigned   bool              // iOS: an .ipa with no provisioning profile, to sign when it is installed
 }
 
 func runBuild(args []string) error {
@@ -63,6 +64,7 @@ WebAssembly, named by its content: a static site, to serve from anywhere.`)
 	skipDMG := flags.Bool("skip-dmg", false, "do not create a disk image for macOS")
 	skipNotarize := flags.Bool("skip-notarize", false, "do not notarize even when macos.notarize is set")
 	skipInstaller := flags.Bool("skip-installer", false, "do not create the Windows installer (<slug>-setup-<version>-<arch>.exe), nor download NSIS for it")
+	iosUnsigned := flags.Bool("ios-unsigned", false, "iOS: build an .ipa that carries no provisioning profile and an ad-hoc signature, to be signed with the installer's own account (Sideloadly, AltStore)")
 	sign := flags.String("sign", "", `macOS signing identity (default: macos.signingIdentity, or "-" for ad hoc)`)
 	out := flags.String("o", "", "output directory (default: out from mygo.json or dist)")
 	upload := flags.Bool("upload", false, "upload the installers and updates to the GitHub release of this version (updates.github), as a draft, or to the bucket of updates.s3")
@@ -85,7 +87,7 @@ WebAssembly, named by its content: a static site, to serve from anywhere.`)
 			return err
 		}
 	}
-	opts := buildOptions{debug: *debug, sign: c.MacOS.SigningIdentity, skipDMG: *skipDMG, skipNotarize: *skipNotarize, skipInstaller: *skipInstaller}
+	opts := buildOptions{debug: *debug, sign: c.MacOS.SigningIdentity, skipDMG: *skipDMG, skipNotarize: *skipNotarize, skipInstaller: *skipInstaller, iosUnsigned: *iosUnsigned}
 	if *sign != "" {
 		opts.sign = *sign
 	}

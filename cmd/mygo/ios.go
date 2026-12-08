@@ -580,7 +580,7 @@ func buildIOS(c *Config, opts buildOptions, simulator bool) ([]string, error) {
 		return nil, err
 	}
 	var prof *profile
-	if !simulator {
+	if !simulator && !opts.iosUnsigned {
 		// Before building: no point building for a profile that isn't there.
 		if prof, err = pickProfile(c, c.IOS.Distribution, ""); err != nil {
 			return nil, err
@@ -608,9 +608,14 @@ func buildIOS(c *Config, opts buildOptions, simulator bool) ([]string, error) {
 	}
 	if err == nil {
 		tk.set("signing")
-		if simulator {
+		switch {
+		case simulator:
 			err = signForSimulator(bundle)
-		} else {
+		case opts.iosUnsigned:
+			// Signed as it stands, with no identity and no profile: the
+			// installer signs it again with the account it is given.
+			err = signUnsigned(bundle)
+		default:
 			err = prof.sign(opts.work, bundle, c)
 		}
 	}

@@ -257,6 +257,16 @@ func signForSimulator(bundle string) error {
 	return runQuiet("codesign", "--force", "--sign", "-", bundle)
 }
 
+// signUnsigned signs the bundle for an installer to sign again: an ad-hoc
+// signature, so that the bundle is whole, and no profile, which would name
+// a team the installer is not.
+func signUnsigned(bundle string) error {
+	if err := signFrameworks(bundle, "-"); err != nil {
+		return err
+	}
+	return runQuiet("codesign", "--force", "--sign", "-", "--deep", bundle)
+}
+
 // simulatorEntitlements returns the flags that link what the plugins need the app
 // signed with into a simulator's executable.
 func (ps mobilePlugins) simulatorEntitlements(work string) ([]string, error) {
