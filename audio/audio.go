@@ -291,6 +291,51 @@ func (p *Player) Play() {
 	}
 }
 
+// PlayWith starts the player when other reaches frame frame of its source,
+// for a change from one song to the next heard as one: the player stays
+// silent until then, and the other is left to play on. It starts at once
+// if other is past that frame, at its end, or gone.
+func (p *Player) PlayWith(other *Player, frame int64) {
+	mu.Lock()
+	defer mu.Unlock()
+	v := p.v
+	if v.closed || v.playing || other == nil || other.v == v {
+		return
+	}
+	if v.ended() {
+		v.src.seek(0)
+		v.reset(0)
+	}
+	v.playing = true
+	v.with, v.withAt, v.wait = other.v, frame, 0
+	v.snap, v.fadeIn = true, false
+	if !v.active {
+		v.active = true
+		voices = append(voices, v)
+		wakeOutput()
+	}
+}
+
+// SetRate asks for the rate the output plays at while it has its device to
+// itself (SetExclusive): a music player asks for the rate of the track it
+// plays, so that it is heard as decoded. This output shares its device with
+// the rest of the system and plays at sampleRate whatever is asked.
+func SetRate(hz int) {}
+
+// Yield gives the output device back once nothing plays, where the app has
+// it to itself. This output shares its device and never holds it, so there
+// is nothing to give back.
+func Yield() {}
+
+// SetSoftClip sets whether what is mixed above 0.95 of full scale is
+// bent towards full scale rather than cut there, so that a change from one
+// song to the next, both heard at once, does not crackle.
+func SetSoftClip(on bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	softClip = on
+}
+
 // Pause pauses the player where it is.
 func (p *Player) Pause() {
 	mu.Lock()
