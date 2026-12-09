@@ -16,9 +16,12 @@ final class Sound {
         var r = AudioOpenReply()
         do {
             let s = AVAudioSession.sharedInstance()
-            // Sounds follow the side switch, and mix with what else plays,
-            // until the app asks for more of the session.
-            if s.category == .soloAmbient { try s.setCategory(.ambient) }
+            // A player, as the music apps are: its sound plays with the side
+            // switch on silent, and keeps playing in the background. It mixes
+            // with what else plays, as a player does not stop another.
+            if s.category != .playback {
+                try s.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            }
             try s.setActive(true)
             guard let f = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(c.rate), channels: 2, interleaved: false) else {
                 r.error = "audio: no such format"
